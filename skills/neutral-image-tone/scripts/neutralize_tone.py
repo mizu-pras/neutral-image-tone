@@ -112,11 +112,11 @@ def analyze_image(rgb: np.ndarray, alpha: np.ndarray | None) -> dict[str, float 
 
     # Warmth index: positive b* means yellow bias; highlight b* separates lighting tint from natural scene colors
     warm_score = max(0.0, 0.6 * hi_b + 0.4 * float(b_lab_mean))
-    if warm_score >= 10.0 or hi_b >= 9.0:
+    if warm_score >= 8.0 or hi_b >= 7.0:
         severity = "strong_warm_cast"
         action = "regenerate_same_composition"
-    elif warm_score >= 3.0 or hi_b >= 4.0:
-        severity = "moderate_warm_cast" if warm_score >= 5.5 else "mild_warm_cast"
+    elif warm_score >= 1.5 or hi_b >= 2.0:
+        severity = "moderate_warm_cast" if warm_score >= 4.5 else "mild_warm_cast"
         action = "correct"
     else:
         severity = "neutral_or_cool"

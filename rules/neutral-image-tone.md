@@ -7,6 +7,6 @@ When generating images, writing prompts, or implementing image-generation API/to
    * For UI assets and icons, specify `pure #FFFFFF white background` (or transparent) and `neutral studio lighting`.
 2. **Post-check & 3-tier threshold action when needed:**
    * Activate the `neutral-image-tone` skill and run `scripts/neutralize_tone.py --analyze`:
-     * `action=pass` (`warm_score < 3.0` and `hi_b < 4.0`): Keep as-is.
-     * `action=correct` (`warm_score 3.0–9.9` or `hi_b 4.0–8.9`): Fix directly with `neutralize_tone.py` (`--mode auto` / `white-patch` / `clean-bg`).
-     * `action=regenerate_same_composition` (`warm_score >= 10.0` or `hi_b >= 9.0`): Re-light via image-to-image edit using the image as reference, strictly keeping all objects, poses, and composition unchanged while shifting only the lighting to neutral 6500K daylight.
+     * `action=pass` (`warm_score < 1.5` and `hi_b < 2.0`): Keep as-is.
+     * `action=correct` (`warm_score 1.5–7.9` or `hi_b 2.0–6.9`): Fix directly with `neutralize_tone.py` (`--mode auto` / `white-patch` / `clean-bg`).
+     * `action=regenerate_same_composition` (`warm_score >= 8.0` or `hi_b >= 7.0`): Re-light via image-to-image edit using the image as reference, strictly keeping all objects, poses, and composition unchanged while shifting only the lighting to neutral 6500K daylight.

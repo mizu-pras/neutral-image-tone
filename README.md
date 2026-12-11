@@ -13,9 +13,9 @@ Most AI image generators default to a warm/yellowish cast due to RLHF aesthetic 
 
 | Action | Threshold | What to do |
 | :--- | :--- | :--- |
-| **`pass`** | `warm_score < 3.0` and `hi_b < 4.0` | Already neutral. Use as-is. |
-| **`correct`** | `warm_score 3.0–9.9` or `hi_b 4.0–8.9` | Fix directly with `neutralize_tone.py` (`auto` / `white-patch` / `clean-bg`). |
-| **`regenerate_same_composition`** | `warm_score >= 10.0` or `hi_b >= 9.0` | Re-light via image-to-image edit using the image as reference, keeping all objects & composition unchanged while shifting lighting to 6500K daylight. |
+| **`pass`** | `warm_score < 1.5` and `hi_b < 2.0` | Already neutral (within human JND). Use as-is. |
+| **`correct`** | `warm_score 1.5–7.9` or `hi_b 2.0–6.9` | Fix directly with `neutralize_tone.py` (`auto` / `white-patch` / `clean-bg`). |
+| **`regenerate_same_composition`** | `warm_score >= 8.0` or `hi_b >= 7.0` | Re-light via image-to-image edit using the image as reference, keeping all objects & composition unchanged while shifting lighting to 6500K daylight. |
 
 ---
 

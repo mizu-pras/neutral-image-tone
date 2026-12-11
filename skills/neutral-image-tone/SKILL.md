@@ -43,12 +43,12 @@ uv run <skill-dir>/scripts/neutralize_tone.py path/to/image.png --analyze
 
 Follow the returned `action` threshold:
 
-* **`pass`** (`warm_score < 3.0` and `hi_b < 4.0`):
-  Already neutral. Use the image as-is.
-* **`correct`** (`3.0 <= warm_score < 10.0` or `4.0 <= hi_b < 9.0`):
+* **`pass`** (`warm_score < 1.5` and `hi_b < 2.0`):
+  Already neutral (within human JND threshold). Use the image as-is.
+* **`correct`** (`1.5 <= warm_score < 8.0` or `2.0 <= hi_b < 7.0`):
   Safe for direct mathematical post-processing without risking color distortion.
   Proceed to Step 3 below.
-* **`regenerate_same_composition`** (`warm_score >= 10.0` or `hi_b >= 9.0`):
+* **`regenerate_same_composition`** (`warm_score >= 8.0` or `hi_b >= 7.0`):
   Warm/yellow lighting is baked too deeply for pure math correction. **Do NOT
   over-correct with `gray-world`.** Instead, pass the generated image as an
   **image-to-image / edit reference** to re-light without altering any objects:
