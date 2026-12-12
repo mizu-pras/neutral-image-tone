@@ -86,6 +86,23 @@ if [[ -z "$MODE" ]]; then
   exit 1
 fi
 
+validate_agents() {
+  [[ "$AGENTS" == "all" ]] && return 0
+  local IFS=','
+  local agent
+  for agent in $AGENTS; do
+    case "$agent" in
+      antigravity|claude|codex|cursor|opencode|gemini) ;;
+      *)
+        echo "Error: unknown agent '$agent'. Supported: all, antigravity, claude, codex, cursor, opencode, gemini" >&2
+        exit 1
+        ;;
+    esac
+  done
+}
+
+validate_agents
+
 has_agent() {
   local name="$1"
   [[ "$AGENTS" == "all" ]] && return 0
@@ -160,6 +177,8 @@ copy_skill() {
   mkdir -p "$(dirname "$dest")"
   rm -rf "$dest"
   cp -R "$SKILL_SRC" "$dest"
+  find "$dest" -type d -name "__pycache__" -exec rm -rf {} +
+  find "$dest" -type f -name "*.pyc" -delete
   chmod +x "$dest/scripts/neutralize_tone.py"
   echo "  [skill] copied to $dest"
 }
@@ -248,11 +267,12 @@ else
   ln -sf "$BASE_SKILL/scripts/neutralize_tone.py" "$CLI_BIN"
   echo "  [cli] symlinked $CLI_BIN -> $BASE_SKILL/scripts/neutralize_tone.py"
 
-  if has_agent "antigravity"; then
-    [[ "$WITH_RULE" -eq 1 ]] && inject_rule_block "$HOME/.gemini/config/GEMINI.md"
-  fi
-  if has_agent "gemini"; then
-    [[ "$WITH_RULE" -eq 1 ]] && inject_rule_block "$HOME/.gemini/GEMINI.md"
+  if has_agent "antigravity" || has_agent "gemini"; then
+    if [[ "$WITH_RULE" -eq 1 ]]; then
+      # Both Antigravity and Gemini CLI load ~/.gemini/GEMINI.md; avoid duplicating into ~/.gemini/config/GEMINI.md
+      remove_rule_block "$HOME/.gemini/config/GEMINI.md"
+      inject_rule_block "$HOME/.gemini/GEMINI.md"
+    fi
   fi
   if has_agent "claude"; then
     symlink_skill "$BASE_SKILL" "$HOME/.claude/skills/$SKILL_NAME"

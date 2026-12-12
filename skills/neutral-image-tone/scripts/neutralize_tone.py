@@ -28,10 +28,12 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import io
+import json
 from pathlib import Path
 import sys
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageCms, ImageOps
 
 SUPPORTED_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
@@ -92,6 +94,35 @@ def lab_to_rgb_approx(lab: np.ndarray) -> np.ndarray:
     return np.clip(srgb, 0.0, 1.0)
 
 
+def load_image_srgb(src: Path, require_alpha: bool = False) -> tuple[np.ndarray, np.ndarray | None]:
+    """Load an image with EXIF orientation applied and ICC profile converted to sRGB."""
+    img = Image.open(src)
+    img = ImageOps.exif_transpose(img)
+    has_alpha = img.mode in ("RGBA", "LA") or ("transparency" in img.info)
+    target_mode = "RGBA" if (has_alpha or require_alpha) else "RGB"
+
+    icc = img.info.get("icc_profile")
+    if icc:
+        try:
+            src_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+            srgb_profile = ImageCms.createProfile("sRGB")
+            converted = ImageCms.profileToProfile(img, src_profile, srgb_profile, outputMode=target_mode)
+            if converted is not None:
+                img = converted
+        except Exception:
+            img = img.convert(target_mode)
+    else:
+        img = img.convert(target_mode)
+
+    if img.mode != target_mode:
+        img = img.convert(target_mode)
+
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    rgb = arr[..., :3]
+    alpha = arr[..., 3] if arr.shape[-1] == 4 else None
+    return rgb, alpha
+
+
 def analyze_image(rgb: np.ndarray, alpha: np.ndarray | None) -> dict[str, float | str]:
     """Measure warm/yellow color cast on visible pixels."""
     if alpha is not None:
@@ -104,23 +135,42 @@ def analyze_image(rgb: np.ndarray, alpha: np.ndarray | None) -> dict[str, float 
     lab = rgb_to_lab_approx(pixels.reshape(-1, 1, 3)).reshape(-1, 3)
     l_mean, a_mean, b_lab_mean = lab.mean(axis=0)
 
-    # Also inspect near-neutral / highlight pixels (top 15% luminance, low chroma)
+    # Inspect near-neutral highlight pixels (top 15% luminance, L >= 30, chroma < 30).
+    # Chroma < 30 accommodates strong yellow casts on white surfaces while excluding
+    # vivid yellow/orange artwork objects.
     chroma = np.hypot(lab[:, 1], lab[:, 2])
-    l_thresh = np.percentile(lab[:, 0], 85)
-    hi_mask = (lab[:, 0] >= l_thresh) & (chroma < 25.0)
-    hi_b = float(lab[hi_mask, 2].mean()) if np.any(hi_mask) else float(b_lab_mean)
+    l_thresh = max(30.0, float(np.percentile(lab[:, 0], 85)))
+    hi_mask = (lab[:, 0] >= l_thresh) & (chroma < 30.0)
+    has_neutral_ref = True
+
+    if np.any(hi_mask):
+        hi_b = float(lab[hi_mask, 2].mean())
+    else:
+        # Fallback for dark-mode UIs or low-key scenes: look for midtone near-neutrals
+        mid_neutral = (lab[:, 0] >= 15.0) & (chroma < 25.0)
+        if np.any(mid_neutral):
+            hi_b = float(lab[mid_neutral, 2].mean())
+        else:
+            # No neutral reference pixels at all (e.g., vivid yellow subject on pure black)
+            hi_b = 0.0
+            has_neutral_ref = False
 
     # Warmth index: positive b* means yellow bias; highlight b* separates lighting tint from natural scene colors
-    warm_score = max(0.0, 0.6 * hi_b + 0.4 * float(b_lab_mean))
-    if warm_score >= 8.0 or hi_b >= 7.0:
-        severity = "strong_warm_cast"
-        action = "regenerate_same_composition"
-    elif warm_score >= 1.5 or hi_b >= 2.0:
-        severity = "moderate_warm_cast" if warm_score >= 4.5 else "mild_warm_cast"
-        action = "correct"
-    else:
-        severity = "neutral_or_cool"
+    if not has_neutral_ref:
+        warm_score = 0.0
+        severity = "no_neutral_reference"
         action = "pass"
+    else:
+        warm_score = max(0.0, 0.6 * hi_b + 0.4 * float(b_lab_mean))
+        if warm_score >= 8.0 or hi_b >= 7.0:
+            severity = "strong_warm_cast"
+            action = "regenerate_same_composition"
+        elif warm_score >= 1.5 or hi_b >= 2.0:
+            severity = "moderate_warm_cast" if warm_score >= 4.5 else "mild_warm_cast"
+            action = "correct"
+        else:
+            severity = "neutral_or_cool"
+            action = "pass"
 
     return {
         "r_mean": float(r_mean * 255.0),
@@ -172,10 +222,16 @@ def neutralize_white_patch(rgb: np.ndarray, alpha: np.ndarray | None, strength: 
     else:
         pixels = rgb.reshape(-1, 3)
 
-    # Pick brightest 5% pixels to estimate illuminant white
-    lum = 0.2126 * pixels[:, 0] + 0.7152 * pixels[:, 1] + 0.0722 * pixels[:, 2]
-    thresh = np.percentile(lum, 95)
-    bright = pixels[lum >= thresh]
+    # Filter to near-neutral pixels first so vivid colored highlights do not skew white estimation
+    lab = rgb_to_lab_approx(pixels.reshape(-1, 1, 3)).reshape(-1, 3)
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    neutral_pixels = pixels[chroma < 30.0]
+    candidates = neutral_pixels if len(neutral_pixels) > 0 else pixels
+
+    # Pick brightest 2% near-neutral pixels (98th percentile) to estimate illuminant white
+    lum = 0.2126 * candidates[:, 0] + 0.7152 * candidates[:, 1] + 0.0722 * candidates[:, 2]
+    thresh = np.percentile(lum, 98)
+    bright = candidates[lum >= thresh]
     white_est = np.maximum(bright.mean(axis=0), 1e-4)
 
     target = float(white_est.mean())
@@ -199,27 +255,103 @@ def neutralize_gray_world(rgb: np.ndarray, alpha: np.ndarray | None, strength: f
     return np.clip(rgb * blended_gains[None, None, :], 0.0, 1.0)
 
 
+def _border_connected_mask(candidate_mask: np.ndarray) -> np.ndarray:
+    """Return subset of candidate_mask connected to any outer image border (4-connected)."""
+    h, w = candidate_mask.shape
+    if h == 0 or w == 0 or not np.any(candidate_mask):
+        return np.zeros((h, w), dtype=bool)
+
+    cand = candidate_mask.tolist()
+    visited = [[False] * w for _ in range(h)]
+    stack: list[tuple[int, int]] = []
+
+    # Seed from all 4 outer borders
+    for x in range(w):
+        if cand[0][x]:
+            stack.append((0, x))
+        if h > 1 and cand[h - 1][x]:
+            stack.append((h - 1, x))
+    for y in range(1, h - 1):
+        if cand[y][0]:
+            stack.append((y, 0))
+        if w > 1 and cand[y][w - 1]:
+            stack.append((y, w - 1))
+
+    # Iterative scanline flood fill (fast, deterministic, no recursion limit)
+    while stack:
+        y, x = stack.pop()
+        if visited[y][x] or not cand[y][x]:
+            continue
+
+        row_cand = cand[y]
+        row_vis = visited[y]
+        x0 = x
+        while x0 > 0 and row_cand[x0 - 1] and not row_vis[x0 - 1]:
+            x0 -= 1
+        x1 = x
+        while x1 + 1 < w and row_cand[x1 + 1] and not row_vis[x1 + 1]:
+            x1 += 1
+
+        for cx in range(x0, x1 + 1):
+            row_vis[cx] = True
+
+        for ny in (y - 1, y + 1):
+            if 0 <= ny < h:
+                nrow_cand = cand[ny]
+                nrow_vis = visited[ny]
+                in_span = False
+                for cx in range(x0, x1 + 1):
+                    if nrow_cand[cx] and not nrow_vis[cx]:
+                        if not in_span:
+                            stack.append((ny, cx))
+                            in_span = True
+                    else:
+                        in_span = False
+
+    return np.asarray(visited, dtype=bool)
+
+
+def _dilate_mask(mask: np.ndarray, radius: int = 2) -> np.ndarray:
+    """Dilate a boolean mask by `radius` pixels using pure NumPy."""
+    out = mask.copy()
+    for _ in range(radius):
+        padded = np.pad(out, 1, mode="constant", constant_values=False)
+        out = (
+            padded[1:-1, 1:-1]
+            | padded[:-2, 1:-1]
+            | padded[2:, 1:-1]
+            | padded[1:-1, :-2]
+            | padded[1:-1, 2:]
+        )
+    return out
+
+
 def clean_offwhite_bg(
     rgb: np.ndarray,
     alpha: np.ndarray | None,
     threshold: float = 0.88,
     transparent_bg: bool = False,
 ) -> tuple[np.ndarray, np.ndarray | None]:
-    """Snap near-white/yellowish off-white background pixels to pure white or transparent."""
+    """Snap border-connected near-white/yellowish off-white background pixels to pure white or transparent."""
     lab = rgb_to_lab_approx(rgb)
     L = lab[..., 0] / 100.0
     chroma = np.hypot(lab[..., 1], lab[..., 2])
 
-    # Off-white / yellowish background: high lightness + low-to-moderate warm chroma
-    bg_mask = (L >= threshold) & (chroma <= 18.0) & (lab[..., 2] >= -3.0)
+    # Off-white / yellowish background: high lightness + low-to-moderate warm chroma,
+    # restricted to regions connected to the outer border so interior whites stay intact.
+    warm_neutral = (chroma <= 18.0) & (lab[..., 2] >= -3.0)
+    candidate_bg = (L >= threshold) & warm_neutral
+    bg_mask = _border_connected_mask(candidate_bg)
 
     out_rgb = rgb.copy()
     out_alpha = alpha.copy() if alpha is not None else np.ones(rgb.shape[:2], dtype=np.float32)
 
     if transparent_bg:
-        # Soft feathering near threshold boundary
+        # Soft feathering only on border-adjacent pixels matching the same off-white/warm criteria
+        edge_zone = _dilate_mask(bg_mask, radius=2) & ~bg_mask
         soft = np.clip((L - (threshold - 0.05)) / 0.05, 0.0, 1.0)
-        fade = np.where(bg_mask, 0.0, np.where((chroma <= 18.0) & (L > threshold - 0.05), 1.0 - soft, 1.0))
+        feather_mask = edge_zone & warm_neutral & (L > threshold - 0.05)
+        fade = np.where(bg_mask, 0.0, np.where(feather_mask, 1.0 - soft, 1.0))
         out_alpha = np.minimum(out_alpha, fade)
         return out_rgb, out_alpha
     else:
@@ -235,24 +367,35 @@ def process_file(
     analyze_only: bool,
     bg_threshold: float,
     transparent_bg: bool,
-) -> None:
-    img = Image.open(src)
-    has_alpha = img.mode in ("RGBA", "LA") or ("transparency" in img.info)
-    rgba = img.convert("RGBA") if (has_alpha or transparent_bg) else img.convert("RGB")
-    arr = np.asarray(rgba, dtype=np.float32) / 255.0
-
-    rgb = arr[..., :3]
-    alpha = arr[..., 3] if arr.shape[-1] == 4 else None
+    json_output: bool = False,
+) -> dict[str, object]:
+    rgb, alpha = load_image_srgb(src, require_alpha=transparent_bg)
 
     before = analyze_image(rgb, alpha)
     if analyze_only:
-        print(
-            f"{src.name}: action={before['action']} severity={before['severity']} "
-            f"(warm_score={before['warm_score']:.2f}, lab_b={before['lab_b']:.2f}, "
-            f"hi_b={before['highlight_lab_b']:.2f}, "
-            f"RGB_mean=[{before['r_mean']:.1f}, {before['g_mean']:.1f}, {before['b_mean']:.1f}])"
-        )
-        return
+        record: dict[str, object] = {
+            "file": str(src),
+            "action": before["action"],
+            "severity": before["severity"],
+            "warm_score": round(float(before["warm_score"]), 4),
+            "lab_L": round(float(before["lab_L"]), 4),
+            "lab_a": round(float(before["lab_a"]), 4),
+            "lab_b": round(float(before["lab_b"]), 4),
+            "highlight_lab_b": round(float(before["highlight_lab_b"]), 4),
+            "rgb_mean": [
+                round(float(before["r_mean"]), 2),
+                round(float(before["g_mean"]), 2),
+                round(float(before["b_mean"]), 2),
+            ],
+        }
+        if not json_output:
+            print(
+                f"{src.name}: action={before['action']} severity={before['severity']} "
+                f"(warm_score={before['warm_score']:.2f}, lab_b={before['lab_b']:.2f}, "
+                f"hi_b={before['highlight_lab_b']:.2f}, "
+                f"RGB_mean=[{before['r_mean']:.1f}, {before['g_mean']:.1f}, {before['b_mean']:.1f}])"
+            )
+        return record
 
     if mode == "auto":
         out_rgb = neutralize_auto(rgb, alpha, strength)
@@ -283,10 +426,30 @@ def process_file(
         dst = dst.with_suffix(".png")
     out_img.save(dst)
 
-    print(
-        f"Saved {dst} | warm_score: {before['warm_score']:.2f} ({before['severity']}) "
-        f"-> {after['warm_score']:.2f} ({after['severity']})"
-    )
+    record = {
+        "file": str(src),
+        "output": str(dst),
+        "mode": mode,
+        "strength": strength,
+        "before": {
+            "action": before["action"],
+            "severity": before["severity"],
+            "warm_score": round(float(before["warm_score"]), 4),
+            "highlight_lab_b": round(float(before["highlight_lab_b"]), 4),
+        },
+        "after": {
+            "action": after["action"],
+            "severity": after["severity"],
+            "warm_score": round(float(after["warm_score"]), 4),
+            "highlight_lab_b": round(float(after["highlight_lab_b"]), 4),
+        },
+    }
+    if not json_output:
+        print(
+            f"Saved {dst} | warm_score: {before['warm_score']:.2f} ({before['severity']}) "
+            f"-> {after['warm_score']:.2f} ({after['severity']})"
+        )
+    return record
 
 
 def main() -> int:
@@ -335,6 +498,12 @@ def main() -> int:
         action="store_true",
         help="In clean-bg mode, make off-white/yellowish background transparent PNG",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="Output machine-readable JSON",
+    )
 
     args = parser.parse_args()
     strength = max(0.0, min(1.0, args.strength))
@@ -354,6 +523,7 @@ def main() -> int:
         print(f"No supported image files found in {args.input}", file=sys.stderr)
         return 1
 
+    results: list[dict[str, object]] = []
     for src in files:
         if args.analyze:
             dst = None
@@ -367,7 +537,7 @@ def main() -> int:
         else:
             dst = src.with_name(f"{src.stem}{args.suffix}{src.suffix}")
 
-        process_file(
+        record = process_file(
             src=src,
             dst=dst,
             mode=args.mode,
@@ -375,7 +545,13 @@ def main() -> int:
             analyze_only=args.analyze,
             bg_threshold=args.bg_threshold,
             transparent_bg=args.transparent_bg,
+            json_output=args.json_output,
         )
+        results.append(record)
+
+    if args.json_output:
+        payload: object = results if is_dir else results[0]
+        print(json.dumps(payload, indent=2))
 
     return 0
 

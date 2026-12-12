@@ -17,6 +17,8 @@ Most AI image generators default to a warm/yellowish cast due to RLHF aesthetic 
 | **`correct`** | `warm_score 1.5–7.9` or `hi_b 2.0–6.9` | Fix directly with `neutralize_tone.py` (`auto` / `white-patch` / `clean-bg`). |
 | **`regenerate_same_composition`** | `warm_score >= 8.0` or `hi_b >= 7.0` | Re-light via image-to-image edit using the image as reference, keeping all objects & composition unchanged while shifting lighting to 6500K daylight. |
 
+> **Naturally warm or cool scenes:** The rule & skill automatically respect scenes whose lighting is naturally warm (sunset/dusk, candlelight, cozy tungsten, vintage) or cool (winter/snow, overcast, night). In addition, `neutralize_tone.py` is one-way (only reducing yellow `b* > 0` casts), so cool images always pass untouched.
+
 ---
 
 ## Installation
@@ -60,8 +62,8 @@ Clone this repo, then run:
 Requires [`uv`](https://docs.astral.sh/uv/) (automatically installs `pillow` and `numpy` on first run):
 
 ```bash
-# 1. Analyze an image and get recommended action
-uv run skills/neutral-image-tone/scripts/neutralize_tone.py image.png --analyze
+# 1. Analyze an image and get recommended action (add --json for machine-readable output)
+uv run skills/neutral-image-tone/scripts/neutralize_tone.py image.png --analyze --json
 
 # 2. Gentle auto neutralization (protects vivid illustration/brand colors)
 uv run skills/neutral-image-tone/scripts/neutralize_tone.py image.png --mode auto --strength 0.75
@@ -69,7 +71,8 @@ uv run skills/neutral-image-tone/scripts/neutralize_tone.py image.png --mode aut
 # 3. White-patch calibration (great for UI mockups & white highlights)
 uv run skills/neutral-image-tone/scripts/neutralize_tone.py ui.png --mode white-patch --strength 0.7
 
-# 4. Clean yellowish off-white UI background to pure white or transparent PNG
+# 4. Clean border-connected yellowish UI background to pure white or transparent PNG
+#    (preserves interior whites; .jpg inputs are saved as .png when --transparent-bg is set)
 uv run skills/neutral-image-tone/scripts/neutralize_tone.py icon.png --mode clean-bg --transparent-bg
 
 # 5. Batch process an entire directory
@@ -83,11 +86,13 @@ neutral-image-tone/
 ├── install.sh                                   # Project & global multi-agent installer
 ├── rules/
 │   └── neutral-image-tone.md                    # Universal agent rule block
-└── skills/
-    └── neutral-image-tone/
-        ├── SKILL.md                             # Standard Agent Skill definition
-        └── scripts/
-            └── neutralize_tone.py               # CIE LAB warm-cast analyzer & neutralizer
+├── skills/
+│   └── neutral-image-tone/
+│       ├── SKILL.md                             # Standard Agent Skill definition
+│       └── scripts/
+│           └── neutralize_tone.py               # CIE LAB warm-cast analyzer & neutralizer
+└── tests/
+    └── test_neutralize_tone.py                  # Unit & CLI verification tests
 ```
 
 ## License
